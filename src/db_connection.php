@@ -5,8 +5,50 @@ declare(strict_types=1);
  * Tomas Oppus MDRRMO Emergency Response System
  * PostgreSQL / PostGIS Database Connection Helper
  *
- * Requires DATABASE_URL in Render Environment Variables.
+ * Supports DATABASE_URL (recommended on Render) as well as common
+ * PostgreSQL URL aliases or discrete DB_HOST/DB_NAME/DB_USER/DB_PASSWORD vars.
  */
+
+if (!function_exists('resolveDatabaseUrlFromEnv')) {
+    function resolveDatabaseUrlFromEnv(): ?string
+    {
+        $candidates = [
+            'DATABASE_URL',
+            'INTERNAL_DATABASE_URL',
+            'EXTERNAL_DATABASE_URL',
+            'POSTGRES_URL',
+            'POSTGRESQL_URL',
+            'DB_URL',
+            'DATABASE_URI',
+        ];
+
+        foreach ($candidates as $key) {
+            $val = getenv($key);
+            if ($val !== false && trim((string) $val) !== '') {
+                return trim((string) $val);
+            }
+            if (isset($_ENV[$key]) && trim((string) $_ENV[$key]) !== '') {
+                return trim((string) $_ENV[$key]);
+            }
+            if (isset($_SERVER[$key]) && trim((string) $_SERVER[$key]) !== '') {
+                return trim((string) $_SERVER[$key]);
+            }
+        }
+
+        // Case-insensitive & whitespace-tolerant fallback for common Render typo variants
+        $allEnv = getenv();
+        if (is_array($allEnv)) {
+            foreach ($allEnv as $k => $v) {
+                $norm = strtoupper(trim((string) $k));
+                if (in_array($norm, $candidates, true) && trim((string) $v) !== '') {
+                    return trim((string) $v);
+                }
+            }
+        }
+
+        return null;
+    }
+}
 
 if (!function_exists('getDatabaseConnection')) {
     function getDatabaseConnection(): PDO
@@ -21,35 +63,48 @@ if (!function_exists('getDatabaseConnection')) {
             throw new RuntimeException('PostgreSQL PDO extension is not installed.');
         }
 
-        $databaseUrl = getenv('DATABASE_URL');
-        if (!$databaseUrl) {
-            error_log('MDRRMO: DATABASE_URL is not configured.');
-            throw new RuntimeException('Database configuration is unavailable.');
+        $databaseUrl = resolveDatabaseUrlFromEnv();
+
+        if ($databaseUrl !== null) {
+            $db = parse_url($databaseUrl);
+            if (
+                $db === false ||
+                empty($db['host']) ||
+                empty($db['user']) ||
+                !isset($db['pass']) ||
+                empty($db['path']) ||
+                $db['path'] === '/'
+            ) {
+                error_log('MDRRMO: Invalid DATABASE_URL.');
+                throw new RuntimeException('Database configuration is invalid.');
+            }
+
+            $host = $db['host'];
+            $port = (int) ($db['port'] ?? 5432);
+            $username = rawurldecode($db['user']);
+            $password = rawurldecode($db['pass']);
+            $database = rawurldecode(ltrim($db['path'], '/'));
+
+            $query = [];
+            parse_str($db['query'] ?? '', $query);
+            $defaultSslMode = str_contains($host, '.') ? 'require' : 'prefer';
+            $sslmode = $query['sslmode'] ?? (getenv('PGSSLMODE') ?: $defaultSslMode);
+        } else {
+            // Fallback to discrete PostgreSQL environment variables
+            $host = trim((string) (getenv('DB_HOST') ?: getenv('PGHOST') ?: ''));
+            $database = trim((string) (getenv('DB_NAME') ?: getenv('DB_DATABASE') ?: getenv('PGDATABASE') ?: ''));
+            $username = trim((string) (getenv('DB_USER') ?: getenv('DB_USERNAME') ?: getenv('PGUSER') ?: ''));
+            $password = (string) (getenv('DB_PASSWORD') ?: getenv('DB_PASS') ?: getenv('PGPASSWORD') ?: '');
+            $port = (int) (getenv('DB_PORT') ?: getenv('PGPORT') ?: 5432);
+
+            if ($host === '' || $database === '' || $username === '') {
+                error_log('MDRRMO: DATABASE_URL is not configured.');
+                throw new RuntimeException('Database configuration is unavailable.');
+            }
+
+            $defaultSslMode = str_contains($host, '.') ? 'require' : 'prefer';
+            $sslmode = getenv('PGSSLMODE') ?: $defaultSslMode;
         }
-
-        $db = parse_url($databaseUrl);
-        if (
-            $db === false ||
-            empty($db['host']) ||
-            empty($db['user']) ||
-            !isset($db['pass']) ||
-            empty($db['path']) ||
-            $db['path'] === '/'
-        ) {
-            error_log('MDRRMO: Invalid DATABASE_URL.');
-            throw new RuntimeException('Database configuration is invalid.');
-        }
-
-        $host = $db['host'];
-        $port = (int) ($db['port'] ?? 5432);
-        $username = rawurldecode($db['user']);
-        $password = rawurldecode($db['pass']);
-        $database = rawurldecode(ltrim($db['path'], '/'));
-
-        $query = [];
-        parse_str($db['query'] ?? '', $query);
-        $defaultSslMode = str_contains($host, '.') ? 'require' : 'prefer';
-        $sslmode = $query['sslmode'] ?? (getenv('PGSSLMODE') ?: $defaultSslMode);
 
         $dsn = sprintf(
             'pgsql:host=%s;port=%d;dbname=%s;sslmode=%s',
