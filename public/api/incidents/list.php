@@ -104,8 +104,20 @@ try {
     ]);
 } catch (Throwable $e) {
     error_log('MDRRMO incident list API error: ' . $e->getMessage());
+    $msg = $e->getMessage();
+    $code = 'server_error';
+    if (str_contains($msg, 'Database configuration is unavailable')) {
+        $code = 'database_url_missing';
+    } elseif (str_contains($msg, 'Database configuration is invalid')) {
+        $code = 'database_url_invalid';
+    } elseif (str_contains($msg, 'Database connection failed')) {
+        $code = 'database_connection_failed';
+    } elseif (str_contains($msg, '42P01') || str_contains(strtolower($msg), 'does not exist')) {
+        $code = 'schema_missing';
+    }
     mdrrmoIncidentListResponse(500, [
         'success' => false,
+        'code' => $code,
         'message' => 'Unable to retrieve incident reports. Check the Render server logs.',
     ]);
 }

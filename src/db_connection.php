@@ -48,7 +48,8 @@ if (!function_exists('getDatabaseConnection')) {
 
         $query = [];
         parse_str($db['query'] ?? '', $query);
-        $sslmode = $query['sslmode'] ?? (getenv('PGSSLMODE') ?: 'require');
+        $defaultSslMode = str_contains($host, '.') ? 'require' : 'prefer';
+        $sslmode = $query['sslmode'] ?? (getenv('PGSSLMODE') ?: $defaultSslMode);
 
         $dsn = sprintf(
             'pgsql:host=%s;port=%d;dbname=%s;sslmode=%s',
